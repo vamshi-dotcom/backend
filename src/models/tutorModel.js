@@ -1,5 +1,16 @@
 const { query, transaction } = require('../config/database');
 
+const normalizePagination = (page = 1, limit = 10) => {
+  const safePage = Number.isInteger(Number(page)) && Number(page) > 0 ? Number(page) : 1;
+  const safeLimit = Number.isInteger(Number(limit)) && Number(limit) > 0 ? Number(limit) : 10;
+
+  return {
+    page: safePage,
+    limit: safeLimit,
+    offset: (safePage - 1) * safeLimit
+  };
+};
+
 const Tutor = {
   // Create tutor profile
   create: async (userId, profileData = {}, executor = query) => {
@@ -18,7 +29,8 @@ const Tutor = {
 
   // Get tutor by user ID
   findByUserId: async (userId) => {
-    const sql = `SELECT t.*, u.name, u.email, u.phone, u.city, u.state, u.avatar_url 
+    const sql = `SELECT t.*, u.name, u.email, u.phone, u.city, u.state, u.country, u.postcode, u.avatar_url,
+                 (SELECT MIN(COALESCE(ts.rate, t.hourly_rate)) FROM tutor_subjects ts WHERE ts.tutor_id = t.id) as starting_rate
                  FROM tutors t 
                  JOIN users u ON t.user_id = u.id 
                  WHERE t.user_id = ?`;
@@ -28,7 +40,8 @@ const Tutor = {
 
   // Get tutor by ID
   findById: async (id) => {
-    const sql = `SELECT t.*, u.name, u.email, u.phone, u.city, u.state, u.avatar_url 
+    const sql = `SELECT t.*, u.name, u.email, u.phone, u.city, u.state, u.country, u.postcode, u.avatar_url,
+                 (SELECT MIN(COALESCE(ts.rate, t.hourly_rate)) FROM tutor_subjects ts WHERE ts.tutor_id = t.id) as starting_rate
                  FROM tutors t 
                  JOIN users u ON t.user_id = u.id 
                  WHERE t.id = ?`;
@@ -59,18 +72,30 @@ const Tutor = {
 
   // Get all tutors with filters
   getAll: async (filters = {}, page = 1, limit = 10) => {
-    let sql = `SELECT t.*, u.name, u.email, u.phone, u.city, u.state, u.avatar_url,
+    const { page: safePage, limit: safeLimit, offset } = normalizePagination(page, limit);
+    let sql = `SELECT t.*, u.name, u.email, u.phone, u.city, u.state, u.country, u.postcode, u.avatar_url,
+               (SELECT MIN(COALESCE(ts.rate, t.hourly_rate)) FROM tutor_subjects ts WHERE ts.tutor_id = t.id) as starting_rate,
                (SELECT GROUP_CONCAT(s.name) FROM tutor_subjects ts 
                 JOIN subjects s ON ts.subject_id = s.id 
-                WHERE ts.tutor_id = t.id) as subjects
+                WHERE ts.tutor_id = t.id) as subjects,
+               (SELECT GROUP_CONCAT(CONCAT(s.name, '::', COALESCE(ts.rate, t.hourly_rate, 0)) SEPARATOR '||')
+                FROM tutor_subjects ts
+                JOIN subjects s ON ts.subject_id = s.id
+                WHERE ts.tutor_id = t.id) as subject_rates
                FROM tutors t 
                JOIN users u ON t.user_id = u.id 
-               WHERE t.is_verified = 1`;
+               WHERE u.role = 'tutor' AND t.is_available = 1`;
     
     const params = [];
     
     if (filters.subject) {
-      sql += ` AND EXISTS (SELECT 1 FROM tutor_subjects ts WHERE ts.tutor_id = t.id AND ts.subject_id = ?)`;
+      sql += ` AND EXISTS (
+        SELECT 1
+        FROM tutor_subjects ts
+        JOIN subjects s ON ts.subject_id = s.id
+        WHERE ts.tutor_id = t.id AND (ts.subject_id = ? OR s.name = ?)
+      )`;
+      params.push(filters.subject);
       params.push(filters.subject);
     }
     
@@ -94,32 +119,47 @@ const Tutor = {
       params.push(filters.minRating);
     }
     
-    sql += ` ORDER BY ${filters.sortBy === 'price' ? 't.hourly_rate' : 't.rating_avg'} ${filters.sortOrder === 'desc' ? 'DESC' : 'ASC'}`;
-    
-    const offset = (page - 1) * limit;
-    sql += ` LIMIT ? OFFSET ?`;
-    params.push(limit, offset);
+    sql += ` ORDER BY ${filters.sortBy === 'price' ? 't.hourly_rate' : 't.rating_avg'} ${filters.sortOrder === 'asc' ? 'ASC' : 'DESC'}`;
+    sql += ` LIMIT ${safeLimit} OFFSET ${offset}`;
     
     const tutors = await query(sql, params);
     
     // Get total count
-    let countSql = `SELECT COUNT(*) as total FROM tutors t JOIN users u ON t.user_id = u.id WHERE t.is_verified = 1`;
+    let countSql = `SELECT COUNT(*) as total FROM tutors t JOIN users u ON t.user_id = u.id WHERE u.role = 'tutor' AND t.is_available = 1`;
     const countParams = [];
     if (filters.subject) {
-      countSql += ` AND EXISTS (SELECT 1 FROM tutor_subjects ts WHERE ts.tutor_id = t.id AND ts.subject_id = ?)`;
+      countSql += ` AND EXISTS (
+        SELECT 1
+        FROM tutor_subjects ts
+        JOIN subjects s ON ts.subject_id = s.id
+        WHERE ts.tutor_id = t.id AND (ts.subject_id = ? OR s.name = ?)
+      )`;
+      countParams.push(filters.subject);
       countParams.push(filters.subject);
     }
     if (filters.city) {
       countSql += ` AND u.city = ?`;
       countParams.push(filters.city);
     }
+    if (filters.minPrice) {
+      countSql += ` AND t.hourly_rate >= ?`;
+      countParams.push(filters.minPrice);
+    }
+    if (filters.maxPrice) {
+      countSql += ` AND t.hourly_rate <= ?`;
+      countParams.push(filters.maxPrice);
+    }
+    if (filters.minRating) {
+      countSql += ` AND t.rating_avg >= ?`;
+      countParams.push(filters.minRating);
+    }
     const countResult = await query(countSql, countParams);
     
     return {
       tutors,
       total: countResult[0].total,
-      page,
-      totalPages: Math.ceil(countResult[0].total / limit)
+      page: safePage,
+      totalPages: Math.ceil(countResult[0].total / safeLimit)
     };
   },
 
@@ -191,29 +231,46 @@ const Tutor = {
 
   // Get top tutors
   getTopTutors: async (limit = 10) => {
-    const sql = `SELECT t.*, u.name, u.city, u.avatar_url 
+    const safeLimit = Number.isInteger(Number(limit)) && Number(limit) > 0 ? Number(limit) : 10;
+    const sql = `SELECT t.*, u.name, u.city, u.state, u.country, u.avatar_url,
+                 (SELECT MIN(COALESCE(ts.rate, t.hourly_rate)) FROM tutor_subjects ts WHERE ts.tutor_id = t.id) as starting_rate,
+                 (SELECT GROUP_CONCAT(s.name) FROM tutor_subjects ts
+                  JOIN subjects s ON ts.subject_id = s.id
+                  WHERE ts.tutor_id = t.id) as subjects,
+                 (SELECT GROUP_CONCAT(CONCAT(s.name, '::', COALESCE(ts.rate, t.hourly_rate, 0)) SEPARATOR '||')
+                  FROM tutor_subjects ts
+                  JOIN subjects s ON ts.subject_id = s.id
+                  WHERE ts.tutor_id = t.id) as subject_rates
                  FROM tutors t 
                  JOIN users u ON t.user_id = u.id 
-                 WHERE t.is_verified = 1 AND t.rating_count > 0 
+                 WHERE u.role = 'tutor' AND t.is_available = 1
                  ORDER BY t.rating_avg DESC, t.rating_count DESC 
-                 LIMIT ?`;
-    return await query(sql, [limit]);
+                 LIMIT ${safeLimit}`;
+    return await query(sql);
   },
 
   // Search tutors
   search: async (searchTerm, page = 1, limit = 10) => {
-    const sql = `SELECT DISTINCT t.*, u.name, u.city, u.avatar_url 
+    const { limit: safeLimit, offset } = normalizePagination(page, limit);
+    const sql = `SELECT DISTINCT t.*, u.name, u.city, u.state, u.country, u.avatar_url,
+                 (SELECT MIN(COALESCE(ts.rate, t.hourly_rate)) FROM tutor_subjects ts WHERE ts.tutor_id = t.id) as starting_rate,
+                 (SELECT GROUP_CONCAT(s2.name) FROM tutor_subjects ts2
+                  JOIN subjects s2 ON ts2.subject_id = s2.id
+                  WHERE ts2.tutor_id = t.id) as subjects,
+                 (SELECT GROUP_CONCAT(CONCAT(s2.name, '::', COALESCE(ts2.rate, t.hourly_rate, 0)) SEPARATOR '||')
+                  FROM tutor_subjects ts2
+                  JOIN subjects s2 ON ts2.subject_id = s2.id
+                  WHERE ts2.tutor_id = t.id) as subject_rates
                  FROM tutors t 
                  JOIN users u ON t.user_id = u.id 
                  LEFT JOIN tutor_subjects ts ON t.id = ts.tutor_id 
                  LEFT JOIN subjects s ON ts.subject_id = s.id 
-                 WHERE t.is_verified = 1 
+                 WHERE u.role = 'tutor' AND t.is_available = 1
                  AND (u.name LIKE ? OR t.headline LIKE ? OR s.name LIKE ?)
                  ORDER BY t.rating_avg DESC 
-                 LIMIT ? OFFSET ?`;
+                 LIMIT ${safeLimit} OFFSET ${offset}`;
     const searchPattern = `%${searchTerm}%`;
-    const offset = (page - 1) * limit;
-    return await query(sql, [searchPattern, searchPattern, searchPattern, limit, offset]);
+    return await query(sql, [searchPattern, searchPattern, searchPattern]);
   }
 };
 

@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS bookings (
     duration_hours DECIMAL(4,2) NOT NULL,
     amount DECIMAL(10,2) NOT NULL,
     session_type ENUM('online', 'in-person') NOT NULL,
+    meeting_platform VARCHAR(50),
     meeting_link TEXT,
     location_address TEXT,
     status ENUM('pending', 'confirmed', 'in-progress', 'completed', 'cancelled') DEFAULT 'pending',
@@ -128,6 +129,7 @@ CREATE TABLE IF NOT EXISTS bookings (
     cancellation_reason TEXT,
     cancelled_by ENUM('student', 'tutor', 'system'),
     cancelled_at TIMESTAMP NULL,
+    accepted_at TIMESTAMP NULL,
     payment_status ENUM('pending', 'completed', 'failed', 'refunded') DEFAULT 'pending',
     payment_method ENUM('card', 'upi', 'netbanking'),
     transaction_id VARCHAR(100),
@@ -145,6 +147,9 @@ CREATE TABLE IF NOT EXISTS bookings (
     INDEX idx_booking_date (booking_date),
     INDEX idx_booking_number (booking_number)
 );
+
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS meeting_platform VARCHAR(50) AFTER session_type;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS accepted_at TIMESTAMP NULL AFTER cancelled_at;
 
 -- Reviews table
 CREATE TABLE IF NOT EXISTS reviews (

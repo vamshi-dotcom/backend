@@ -8,6 +8,7 @@ const {
   getBookingById,
   cancelBooking,
   confirmPayment,
+  respondToBooking,
   completeBooking,
   getUpcomingCount,
   checkAvailability
@@ -25,6 +26,7 @@ router.get('/tutor-bookings', restrictTo('tutor'), getTutorBookings);
 router.get('/:id', getBookingById);
 router.put('/:id/cancel', cancelBooking);
 router.put('/:id/payment', confirmPayment);
+router.put('/:id/respond', restrictTo('tutor'), respondToBooking);
 router.put('/:id/complete', restrictTo('tutor'), completeBooking);
 
 module.exports = router;

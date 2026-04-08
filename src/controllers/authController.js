@@ -3,6 +3,7 @@ const { query, transaction } = require('../config/database');
 const User = require('../models/userModel');
 const Tutor = require('../models/tutorModel');
 const Student = require('../models/studentModel');
+const Subject = require('../models/subjectModel');
 const AppError = require('../utils/AppError');
 const catchAsync = require('../utils/catchAsync');
 const { validateEmail, validatePassword } = require('../utils/validators');
@@ -28,7 +29,22 @@ const sendToken = (user, statusCode, res) => {
 
 // Register user
 exports.register = catchAsync(async (req, res, next) => {
-  const { name, email, password, role, phone, city, state, country, postcode } = req.body;
+  const {
+    name,
+    email,
+    password,
+    role,
+    phone,
+    city,
+    state,
+    country,
+    postcode,
+    headline,
+    bio,
+    experience_years,
+    hourly_rate,
+    primary_subject_id
+  } = req.body;
   const normalizedEmail = email?.toLowerCase().trim();
   const userRole = role || 'student';
   
@@ -50,6 +66,13 @@ exports.register = catchAsync(async (req, res, next) => {
   if (existingUser) {
     return next(new AppError('User already exists with this email', 400));
   }
+
+  if (userRole === 'tutor') {
+    const subject = await Subject.findById(primary_subject_id);
+    if (!subject) {
+      return next(new AppError('Selected tutor subject was not found', 400));
+    }
+  }
   
   const userId = await transaction(async (connection) => {
     const execute = async (sql, params = []) => {
@@ -70,12 +93,18 @@ exports.register = catchAsync(async (req, res, next) => {
     }, execute);
 
     if (userRole === 'tutor') {
-      await Tutor.create(newUserId, {
-        headline: 'New Tutor',
-        bio: '',
-        experience_years: 0,
-        hourly_rate: 0
+      const tutorId = await Tutor.create(newUserId, {
+        headline,
+        bio,
+        experience_years: Number(experience_years),
+        hourly_rate: Number(hourly_rate)
       }, execute);
+
+      await execute(
+        `INSERT INTO tutor_subjects (tutor_id, subject_id, experience_years, rate)
+         VALUES (?, ?, ?, ?)`,
+        [tutorId, Number(primary_subject_id), Number(experience_years), Number(hourly_rate)]
+      );
     } else {
       await Student.create(newUserId, {}, execute);
     }

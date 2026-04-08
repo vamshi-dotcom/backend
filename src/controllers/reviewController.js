@@ -15,10 +15,10 @@ exports.createReview = catchAsync(async (req, res, next) => {
   
   const { booking_id, rating, title, comment, teaching_quality, communication, punctuality, value_for_money } = req.body;
   
-  // Check if can review
+  // One review per student per tutor, and only after a completed booking.
   const canReview = await Review.canReview(booking_id, student.id);
   if (!canReview) {
-    return next(new AppError('You cannot review this booking. Either it is not completed or you already reviewed it', 400));
+    return next(new AppError('You can only add one review per tutor, and only after a completed booking', 400));
   }
   
   // Get booking details

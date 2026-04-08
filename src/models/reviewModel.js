@@ -1,5 +1,16 @@
 const { query, transaction } = require('../config/database');
 
+const normalizePagination = (page = 1, limit = 10) => {
+  const safePage = Number.isInteger(Number(page)) && Number(page) > 0 ? Number(page) : 1;
+  const safeLimit = Number.isInteger(Number(limit)) && Number(limit) > 0 ? Number(limit) : 10;
+
+  return {
+    page: safePage,
+    limit: safeLimit,
+    offset: (safePage - 1) * safeLimit
+  };
+};
+
 const Review = {
   // Create review
   create: async (reviewData) => {
@@ -36,8 +47,8 @@ const Review = {
   // Get review by ID
   findById: async (id) => {
     const sql = `SELECT r.*, 
-                 stu.name as student_name, stu.id as student_id,
-                 tu.name as tutor_name, tu.id as tutor_id
+                 stu.name as student_name, r.student_id as student_id, stu.id as student_user_id,
+                 tu.name as tutor_name, r.tutor_id as tutor_id, tu.id as tutor_user_id
                  FROM reviews r
                  JOIN students s ON r.student_id = s.id
                  JOIN users stu ON s.user_id = stu.id
@@ -50,15 +61,15 @@ const Review = {
 
   // Get reviews by tutor
   getByTutor: async (tutorId, page = 1, limit = 10) => {
+    const { page: safePage, limit: safeLimit, offset } = normalizePagination(page, limit);
     const sql = `SELECT r.*, stu.name as student_name
                  FROM reviews r
                  JOIN students s ON r.student_id = s.id
                  JOIN users stu ON s.user_id = stu.id
                  WHERE r.tutor_id = ?
                  ORDER BY r.created_at DESC
-                 LIMIT ? OFFSET ?`;
-    const offset = (page - 1) * limit;
-    const reviews = await query(sql, [tutorId, limit, offset]);
+                 LIMIT ${safeLimit} OFFSET ${offset}`;
+    const reviews = await query(sql, [tutorId]);
     
     // Get rating distribution
     const distSql = `SELECT rating, COUNT(*) as count FROM reviews WHERE tutor_id = ? GROUP BY rating`;
@@ -77,22 +88,22 @@ const Review = {
       reviews,
       distribution: distObj,
       total: countResult[0].total,
-      page,
-      totalPages: Math.ceil(countResult[0].total / limit)
+      page: safePage,
+      totalPages: Math.ceil(countResult[0].total / safeLimit)
     };
   },
 
   // Get reviews by student
   getByStudent: async (studentId, page = 1, limit = 10) => {
+    const { page: safePage, limit: safeLimit, offset } = normalizePagination(page, limit);
     const sql = `SELECT r.*, tu.name as tutor_name
                  FROM reviews r
                  JOIN tutors t ON r.tutor_id = t.id
                  JOIN users tu ON t.user_id = tu.id
                  WHERE r.student_id = ?
                  ORDER BY r.created_at DESC
-                 LIMIT ? OFFSET ?`;
-    const offset = (page - 1) * limit;
-    const reviews = await query(sql, [studentId, limit, offset]);
+                 LIMIT ${safeLimit} OFFSET ${offset}`;
+    const reviews = await query(sql, [studentId]);
     
     const countSql = `SELECT COUNT(*) as total FROM reviews WHERE student_id = ?`;
     const countResult = await query(countSql, [studentId]);
@@ -100,9 +111,21 @@ const Review = {
     return {
       reviews,
       total: countResult[0].total,
-      page,
-      totalPages: Math.ceil(countResult[0].total / limit)
+      page: safePage,
+      totalPages: Math.ceil(countResult[0].total / safeLimit)
     };
+  },
+
+  findByStudentAndTutor: async (studentId, tutorId) => {
+    const sql = `SELECT r.*, tu.name as tutor_name
+                 FROM reviews r
+                 JOIN tutors t ON r.tutor_id = t.id
+                 JOIN users tu ON t.user_id = tu.id
+                 WHERE r.student_id = ? AND r.tutor_id = ?
+                 ORDER BY r.created_at DESC
+                 LIMIT 1`;
+    const reviews = await query(sql, [studentId, tutorId]);
+    return reviews[0];
   },
 
   // Update review
@@ -169,7 +192,17 @@ const Review = {
 
   // Check if student can review
   canReview: async (bookingId, studentId) => {
-    const sql = `SELECT id FROM bookings WHERE id = ? AND student_id = ? AND status = 'completed' AND feedback_provided = 0`;
+    const sql = `SELECT b.id
+                 FROM bookings b
+                 WHERE b.id = ?
+                   AND b.student_id = ?
+                   AND b.status = 'completed'
+                   AND NOT EXISTS (
+                     SELECT 1
+                     FROM reviews r
+                     WHERE r.student_id = b.student_id
+                       AND r.tutor_id = b.tutor_id
+                   )`;
     const bookings = await query(sql, [bookingId, studentId]);
     return bookings.length > 0;
   }

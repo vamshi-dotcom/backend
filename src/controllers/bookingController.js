@@ -27,6 +27,9 @@ exports.createBooking = catchAsync(async (req, res, next) => {
   if (!subject) {
     return next(new AppError('Subject not found', 404));
   }
+
+  const tutorSubjects = await Tutor.getSubjects(tutor_id);
+  const tutorSubject = tutorSubjects.find((item) => Number(item.id) === Number(subject_id));
   
   // Check availability
   const isAvailable = await Booking.checkAvailability(tutor_id, booking_date, start_time, end_time);
@@ -34,8 +37,9 @@ exports.createBooking = catchAsync(async (req, res, next) => {
     return next(new AppError('Time slot is not available', 400));
   }
   
-  // Calculate amount
-  const amount = tutor.hourly_rate * duration_hours;
+  // Calculate amount using subject-specific rate first, then tutor fallback
+  const hourlyRate = Number(tutorSubject?.rate ?? tutor.starting_rate ?? tutor.hourly_rate ?? 0);
+  const amount = hourlyRate * duration_hours;
   
   // Create booking
   const bookingId = await Booking.create({
@@ -164,11 +168,64 @@ exports.confirmPayment = catchAsync(async (req, res, next) => {
   const { payment_method, transaction_id } = req.body;
   
   await Booking.updatePayment(booking.id, 'completed', payment_method, transaction_id);
-  await Booking.updateStatus(booking.id, 'confirmed');
   
   res.status(200).json({
     status: 'success',
-    message: 'Payment confirmed, booking confirmed successfully'
+    message: 'Payment confirmed. Your booking is now waiting for tutor approval.'
+  });
+});
+
+// Tutor accept or decline booking
+exports.respondToBooking = catchAsync(async (req, res, next) => {
+  const booking = await Booking.findById(req.params.id);
+
+  if (!booking) {
+    return next(new AppError('Booking not found', 404));
+  }
+
+  const tutor = await Tutor.findByUserId(req.user.id);
+  if (!tutor || booking.tutor_id !== tutor.id) {
+    return next(new AppError('Only the assigned tutor can respond to this booking', 403));
+  }
+
+  const { status, meeting_platform, meeting_link, location_address, cancellation_reason } = req.body;
+
+  if (!['confirmed', 'cancelled'].includes(status)) {
+    return next(new AppError('Status must be confirmed or cancelled', 400));
+  }
+
+  if (status === 'confirmed') {
+    if (booking.status === 'pending' && booking.payment_status !== 'completed') {
+      return next(new AppError('Payment must be completed before tutor confirmation', 400));
+    }
+
+    if (booking.session_type === 'in-person' && !location_address) {
+      return next(new AppError('Location address is required for in-person sessions', 400));
+    }
+
+    if (booking.session_type === 'online') {
+      if (!meeting_platform) {
+        return next(new AppError('Meeting platform is required for online sessions', 400));
+      }
+
+      if (!meeting_link) {
+        return next(new AppError('Meeting link is required for online sessions', 400));
+      }
+    }
+  }
+
+  const updatedBooking = await Booking.respondToBooking(booking.id, {
+    status,
+    meeting_platform,
+    meeting_link,
+    location_address,
+    cancellation_reason
+  });
+
+  res.status(200).json({
+    status: 'success',
+    data: { booking: updatedBooking },
+    message: status === 'confirmed' ? 'Booking accepted successfully' : 'Booking declined successfully'
   });
 });
 

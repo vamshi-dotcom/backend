@@ -83,11 +83,18 @@ const Booking = {
   // Get student bookings
   getStudentBookings: async (studentId, status = null, page = 1, limit = 10) => {
     const { page: safePage, limit: safeLimit, offset } = normalizePagination(page, limit);
-    let sql = `SELECT b.*, tu.name as tutor_name, tu.id as tutor_id, sub.name as subject_name
+    let sql = `SELECT b.*,
+               tu.name as tutor_name,
+               b.tutor_id as tutor_id,
+               tu.id as tutor_user_id,
+               sub.name as subject_name,
+               COALESCE(ts.rate, t.hourly_rate, 0) as display_hourly_rate,
+               COALESCE(NULLIF(b.amount, 0), ROUND(COALESCE(ts.rate, t.hourly_rate, 0) * b.duration_hours, 2)) as display_amount
                FROM bookings b
                JOIN tutors t ON b.tutor_id = t.id
                JOIN users tu ON t.user_id = tu.id
                JOIN subjects sub ON b.subject_id = sub.id
+               LEFT JOIN tutor_subjects ts ON ts.tutor_id = b.tutor_id AND ts.subject_id = b.subject_id
                WHERE b.student_id = ?`;
     const params = [studentId];
     
@@ -120,11 +127,19 @@ const Booking = {
   // Get tutor bookings
   getTutorBookings: async (tutorId, status = null, page = 1, limit = 10) => {
     const { page: safePage, limit: safeLimit, offset } = normalizePagination(page, limit);
-    let sql = `SELECT b.*, stu.name as student_name, stu.id as student_id, sub.name as subject_name
+    let sql = `SELECT b.*,
+               stu.name as student_name,
+               b.student_id as student_id,
+               stu.id as student_user_id,
+               sub.name as subject_name,
+               COALESCE(ts.rate, t.hourly_rate, 0) as display_hourly_rate,
+               COALESCE(NULLIF(b.amount, 0), ROUND(COALESCE(ts.rate, t.hourly_rate, 0) * b.duration_hours, 2)) as display_amount
                FROM bookings b
+               JOIN tutors t ON b.tutor_id = t.id
                JOIN students s ON b.student_id = s.id
                JOIN users stu ON s.user_id = stu.id
                JOIN subjects sub ON b.subject_id = sub.id
+               LEFT JOIN tutor_subjects ts ON ts.tutor_id = b.tutor_id AND ts.subject_id = b.subject_id
                WHERE b.tutor_id = ?`;
     const params = [tutorId];
     
@@ -162,6 +177,8 @@ const Booking = {
     if (status === 'cancelled') {
       sql += `, cancelled_by = ?, cancellation_reason = ?, cancelled_at = NOW()`;
       params.push(cancelledBy, cancellationReason);
+    } else if (status === 'confirmed') {
+      sql += `, accepted_at = NOW()`;
     }
     
     sql += ` WHERE id = ?`;
@@ -175,6 +192,42 @@ const Booking = {
   updatePayment: async (id, paymentStatus, paymentMethod, transactionId) => {
     const sql = `UPDATE bookings SET payment_status = ?, payment_method = ?, transaction_id = ?, paid_at = NOW() WHERE id = ?`;
     await query(sql, [paymentStatus, paymentMethod, transactionId, id]);
+  },
+
+  respondToBooking: async (id, responseData) => {
+    const {
+      status,
+      meeting_platform,
+      meeting_link,
+      location_address,
+      cancellation_reason
+    } = responseData;
+
+    if (status === 'confirmed') {
+      const sql = `UPDATE bookings
+                   SET status = 'confirmed',
+                       meeting_platform = ?,
+                       meeting_link = ?,
+                       location_address = ?,
+                       accepted_at = NOW()
+                   WHERE id = ?`;
+      await query(sql, [
+        meeting_platform ?? null,
+        meeting_link ?? null,
+        location_address ?? null,
+        id
+      ]);
+    } else if (status === 'cancelled') {
+      const sql = `UPDATE bookings
+                   SET status = 'cancelled',
+                       cancelled_by = 'tutor',
+                       cancellation_reason = ?,
+                       cancelled_at = NOW()
+                   WHERE id = ?`;
+      await query(sql, [cancellation_reason || 'Declined by tutor', id]);
+    }
+
+    return Booking.findById(id);
   },
 
   // Confirm booking

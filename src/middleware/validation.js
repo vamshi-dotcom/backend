@@ -8,11 +8,13 @@ exports.validateRegister = [
   body('password').isLength({ min: 8 }).withMessage('Password must be at least 8 characters'),
   body('role').optional().isIn(['student', 'tutor']).withMessage('Role must be student or tutor'),
   body('phone')
-    .optional({ checkFalsy: true })
+    .notEmpty()
+    .withMessage('Phone number is required')
     .isLength({ max: 20 })
     .withMessage('Phone number must be 20 characters or fewer'),
   body('city')
-    .optional({ checkFalsy: true })
+    .notEmpty()
+    .withMessage('City is required')
     .isLength({ max: 100 })
     .withMessage('City must be 100 characters or fewer'),
   body('state')
@@ -20,13 +22,37 @@ exports.validateRegister = [
     .isLength({ max: 100 })
     .withMessage('County or state must be 100 characters or fewer'),
   body('country')
-    .optional({ checkFalsy: true })
+    .notEmpty()
+    .withMessage('Country is required')
     .isLength({ max: 100 })
     .withMessage('Country must be 100 characters or fewer'),
   body('postcode')
-    .optional({ checkFalsy: true })
+    .notEmpty()
+    .withMessage('Postcode is required')
     .matches(/^[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2}$/i)
-    .withMessage('Please provide a valid UK postcode')
+    .withMessage('Please provide a valid UK postcode'),
+  body('headline')
+    .if(body('role').equals('tutor'))
+    .notEmpty()
+    .withMessage('Tutor headline is required')
+    .isLength({ max: 200 })
+    .withMessage('Tutor headline must be 200 characters or fewer'),
+  body('bio')
+    .if(body('role').equals('tutor'))
+    .notEmpty()
+    .withMessage('Tutor bio is required'),
+  body('experience_years')
+    .if(body('role').equals('tutor'))
+    .isInt({ min: 0, max: 60 })
+    .withMessage('Experience years must be between 0 and 60'),
+  body('hourly_rate')
+    .if(body('role').equals('tutor'))
+    .isFloat({ min: 1 })
+    .withMessage('Hourly rate must be greater than 0'),
+  body('primary_subject_id')
+    .if(body('role').equals('tutor'))
+    .isInt({ min: 1 })
+    .withMessage('Primary subject is required for tutors')
 ];
 
 exports.validateLogin = [

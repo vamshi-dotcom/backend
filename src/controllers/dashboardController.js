@@ -10,6 +10,7 @@ exports.getStats = catchAsync(async (req, res, next) => {
   const stats = await User.getStats(req.user.id, user.role);
   
   let upcomingCount = 0;
+  let subjects = [];
   if (user.role === 'student') {
     const student = await Student.findByUserId(req.user.id);
     if (student) {
@@ -19,6 +20,7 @@ exports.getStats = catchAsync(async (req, res, next) => {
     const tutor = await Tutor.findByUserId(req.user.id);
     if (tutor) {
       upcomingCount = await Booking.getUpcomingCount(req.user.id, 'tutor');
+      subjects = await Tutor.getSubjects(tutor.id);
     }
   }
   
@@ -27,7 +29,8 @@ exports.getStats = catchAsync(async (req, res, next) => {
     data: {
       ...stats,
       upcoming_bookings: upcomingCount,
-      role: user.role
+      role: user.role,
+      subjects
     }
   });
 });
